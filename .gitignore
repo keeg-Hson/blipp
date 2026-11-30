@@ -1,3 +1,7 @@
 Blipp.xcodeproj/
 DerivedData/
 .DS_Store
+
+node_modules/
+
+server/*.env
