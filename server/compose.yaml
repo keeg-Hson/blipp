@@ -1,0 +1,36 @@
+services:
+  api:
+    image: blipp-server
+    restart: unless-stopped
+    build: .
+    command: ["npm", "run", "api"]
+    env_file: api.env
+    ports: ["127.0.0.1:8080:8080"]
+  worker:
+    image: blipp-server
+    restart: unless-stopped
+    build: .
+    command: ["npm", "run", "worker"]
+    env_file: worker.env
+    volumes: [spool:/spool]
+    depends_on: [sandbox]
+  sandbox:
+    image: blipp-server
+    restart: unless-stopped
+    build: .
+    command: ["npm", "run", "sandbox"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    pids_limit: 64
+    ulimits:
+      fsize:
+        soft: 33554432
+        hard: 33554432
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes: [spool:/spool]
+volumes:
+  spool:

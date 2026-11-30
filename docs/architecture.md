@@ -42,6 +42,8 @@ Record short files in Application Support. Persist order, time ranges and a norm
 
 ## API, storage and processing
 
+See the [implemented ingestion contract](ingestion.md) for upload retries, private worker processing and moderator approval. The initial backend proxies authenticated playback while CDN delivery remains a deployment decision.
+
 Validate identity tokens on every authenticated route and resolve owner IDs server-side. Allocate a random intake key and give the owner a short-lived, write-only, size-limited grant for that object. Enforce quotas and expiration. Finalization checks ownership and object completion, pins an immutable object version or copies to a write-protected key, and transactionally creates the post and job. Use idempotency keys for retries. Keep accounts, uploads, posts, assets, jobs, reports and audit actions in PostgreSQL. Keep visibility, processing and moderation states separate.
 
 Use leased jobs with bounded retries and stable output keys. Limit input size, dimensions, tracks, decoded duration, memory, CPU and disk. Deny worker network access. Validate decodable input, normalize orientation and format, strip source metadata and generate a poster. Apply the same final duration and framing constraints as the editor. Publish only after processing and moderation pass. Expire abandoned uploads and reconcile orphaned objects. Monitor queue age, failure rate and deletion backlog.
