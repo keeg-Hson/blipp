@@ -26,12 +26,12 @@ const probeSchema = z.object({
   })).min(1).max(2),
 });
 
-async function probe(path: string) {
+async function probe(path: string, signal: AbortSignal) {
   const info = await stat(path);
   if (info.size <= 0 || info.size > maxBytes) throw new Error('Media size out of bounds');
   const { stdout } = await run('ffprobe', [
     '-v', 'error', '-max_alloc', '67108864', ...inputFlags, '-show_streams', '-show_format', '-of', 'json', path,
-  ], limits);
+  ], { ...limits, signal });
   const { streams, format } = probeSchema.parse(JSON.parse(stdout));
   const video = streams.filter(s => s.codec_type === 'video');
   const audio = streams.filter(s => s.codec_type === 'audio');
@@ -46,21 +46,22 @@ async function probe(path: string) {
   return { track, audio: audio[0], duration: format.duration, start: format.start_time };
 }
 
-async function ffmpeg(args: string[]) {
+async function ffmpeg(signal: AbortSignal, args: string[]) {
   await run('ffmpeg', [
     '-nostdin', '-v', 'error', '-xerror', '-max_alloc', '67108864',
     '-filter_threads', '1', '-filter_complex_threads', '1', ...args,
-  ], limits);
+  ], { ...limits, signal });
 }
 
 export async function render(directory: string, input: unknown) {
   const { edits, crop } = manifestSchema.parse(input);
+  const signal = AbortSignal.timeout(90_000);
   let runningMs = 0;
   let rawSeconds = 0;
   const list: string[] = [];
   for (const [index, edit] of edits.entries()) {
     const source = join(directory, `source-${index}.mp4`);
-    const { track, audio, duration, start } = await probe(source);
+    const { track, audio, duration, start } = await probe(source, signal);
     rawSeconds += track.duration;
     if (edit.endMs / 1000 > track.duration + 0.000001 ||
         track.duration + Math.max(0, track.start_time - start) > duration + 0.1 ||
@@ -78,7 +79,7 @@ export async function render(directory: string, input: unknown) {
       'setsar=1', 'fps=30', 'format=yuv420p',
     ].join(',');
     const seek = edit.startMs / 1000 + track.start_time - start;
-    await ffmpeg([
+    await ffmpeg(signal, [
       ...inputFlags, '-max_pixels', '2100000', '-threads', '1', '-i', source,
       ...(!audio ? ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'] : []),
       '-ss', String(Math.max(0, seek)), '-t', String(seconds),
@@ -93,16 +94,16 @@ export async function render(directory: string, input: unknown) {
   const concatenation = join(directory, 'parts.txt');
   await writeFile(concatenation, list.join('\n') + '\n');
   const output = join(directory, 'playback.mp4');
-  await ffmpeg([
+  await ffmpeg(signal, [
     '-protocol_whitelist', 'file', '-f', 'concat', '-safe', '1', '-i', concatenation,
     '-t', String(runningMs / 1000), '-map_metadata', '-1', '-map_chapters', '-1',
     '-c:v', 'copy', '-c:a', 'aac', '-movflags', '+faststart', '-y', output,
   ]);
-  const rendered = await probe(output);
+  const rendered = await probe(output, signal);
   if (rendered.track.codec_name !== 'h264' || rendered.track.width !== 720 || rendered.track.height !== 1280 ||
       !rendered.audio || Math.abs(rendered.track.duration - runningMs / 1000) > 0.08 ||
       rendered.duration > maxDuration / 1000 + 0.08) throw new Error('Invalid rendition');
-  await ffmpeg([
+  await ffmpeg(signal, [
     ...inputFlags, '-threads', '1', '-i', output,
     '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=360:640',
     '-c:v', 'mjpeg', '-threads', '1', '-update', '1', '-y', join(directory, 'thumbnail.jpg'),

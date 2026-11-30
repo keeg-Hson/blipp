@@ -6,7 +6,7 @@ PostgreSQL owns state for capture sessions, publication, work leases and cleanup
 |---|---|
 | Capture session | `open → sealed` after submission or `open → expired` at expiry. Any state can go to terminal `deleted`. Expiration blocks new operations even before the cleanup loop marks the row. |
 | Segment | A reservation can receive the exact authorized object once while the session is open. Receipt is immutable. Source cleanup becomes eligible when processing completes or terminally fails, or when the session expires or is deleted. Cleanup includes unreceived reservations because storage may have committed before receipt was recorded. |
-| Video | `queued → processing`. Processing can retry as `queued`, move to `review` after both outputs are stored, or end as `failed`. Review can move to `published` or `rejected`. Any state can go to terminal `deleted`. |
+| Video | `queued → processing`. Processing can retry as `queued`, move to `review` after both outputs are stored, or end as `failed`. Review can move to `published` or `rejected`. A moderator can take a published video down into `rejected`. Any state can go to terminal `deleted`. |
 | Cleanup | A durable outbox entry becomes eligible at its due time. It is removed only after an idempotent object delete succeeds. Errors delay the next attempt with exponential backoff capped at one hour. |
 
 Publishing seals the session and creates one video and queue entry in a single transaction. The original request ID and identical manifest return the existing video. Changed submissions conflict. After deletion, a publish replay returns HTTP 410. Owners can repeat either delete endpoint without generating a new job.

@@ -1,7 +1,8 @@
 import { S3Client } from '@aws-sdk/client-s3';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet } from 'jose';
 import pg from 'pg';
-import { HttpError, makeApi } from './api.js';
+import { makeApi } from './api.js';
+import { authenticateWith } from './auth.js';
 import { Storage } from './storage.js';
 import { runWorker } from './worker.js';
 
@@ -10,8 +11,22 @@ function env(name: string) {
   if (!value) throw new Error(`Missing ${name}`);
   return value;
 }
+function httpsURL(name: string, value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${name} must be a valid HTTPS URL`);
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error(`${name} must use HTTPS without embedded credentials or parameters`);
+  }
+  return url;
+}
+
 const db = new pg.Pool({ connectionString: env('DATABASE_URL'), connectionTimeoutMillis: 5000 });
-const endpoint = process.env.S3_ENDPOINT;
+const customEndpoint = process.env.S3_ENDPOINT;
+const endpoint = customEndpoint ? httpsURL('S3_ENDPOINT', customEndpoint).href : undefined;
 const s3 = new S3Client({
   region: env('AWS_REGION'), endpoint, forcePathStyle: Boolean(endpoint),
   requestHandler: { connectionTimeout: 5000, requestTimeout: 15_000 },
@@ -31,8 +46,7 @@ if (mode === 'worker') {
 } else if (mode === 'api') {
   const issuer = env('BLIPP_AUTH_ISSUER');
   const audience = env('BLIPP_AUTH_AUDIENCE');
-  const jwksURL = new URL(env('BLIPP_JWKS_URL'));
-  if (jwksURL.protocol !== 'https:') throw new Error('JWKS must use HTTPS');
+  const jwksURL = httpsURL('BLIPP_JWKS_URL', env('BLIPP_JWKS_URL'));
   const jwks = createRemoteJWKSet(jwksURL);
   const moderators = new Set((process.env.BLIPP_MODERATORS ?? '').split(',').map(s => s.trim()).filter(Boolean));
   const secretHex = env('BLIPP_GRANT_SECRET');
@@ -40,19 +54,7 @@ if (mode === 'worker') {
   const grantSecret = Buffer.from(secretHex, 'hex');
   const api = makeApi({
     db, media: storage, grantSecret,
-    async authenticate(authorization) {
-      const match = authorization?.match(/^Bearer ([^ ]+)$/i);
-      if (!match?.[1]) throw new HttpError(401, 'Authentication required');
-      try {
-        const { payload } = await jwtVerify(match[1], jwks, {
-          issuer, audience, algorithms: ['RS256', 'ES256'], requiredClaims: ['sub', 'exp'],
-        });
-        if (!payload.sub || payload.sub.length > 255) throw new Error('Invalid identity');
-        return { user: payload.sub, moderator: moderators.has(payload.sub) };
-      } catch {
-        throw new HttpError(401, 'Invalid credentials');
-      }
-    },
+    authenticate: authenticateWith({ issuer, audience, keys: jwks, moderators }),
   });
   try {
     await api.listen({ host: '0.0.0.0', port: Number(process.env.PORT ?? 8080) });

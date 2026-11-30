@@ -9,7 +9,7 @@ Create local `api.env` and `worker.env` or inject the same variables through you
 | Variables | Process |
 |---|---|
 | `DATABASE_URL`, `AWS_REGION`, `BLIPP_INTAKE_BUCKET`, `BLIPP_PLAYBACK_BUCKET` | API and coordinator |
-| `S3_ENDPOINT` | Optional endpoint for compatible storage. Requires conditional puts and SHA-256 checksum support. |
+| `S3_ENDPOINT` | Optional HTTPS endpoint for compatible storage. Requires conditional puts and SHA-256 checksum support. |
 | `BLIPP_AUTH_ISSUER`, `BLIPP_AUTH_AUDIENCE`, `BLIPP_JWKS_URL` | API token verification |
 | `BLIPP_GRANT_SECRET` | API secret containing 32 random bytes as 64 hex characters |
 | `BLIPP_MODERATORS` | API comma-separated subject IDs. An empty list leaves every successful job in review. |

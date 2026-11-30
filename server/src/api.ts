@@ -29,7 +29,8 @@ export const manifestSchema = z.strictObject({
 });
 export type Manifest = z.infer<typeof manifestSchema>;
 const publishRequest = z.strictObject({ requestId: uuid, manifest: manifestSchema });
-const reviewRequest = z.strictObject({ decision: z.enum(['approve', 'reject']) });
+const reviewRequest = z.strictObject({ decision: z.enum(['approve', 'reject', 'takedown']) });
+const reportRequest = z.strictObject({ reason: z.enum(['abuse', 'privacy', 'spam', 'other']) });
 
 export type Principal = { user: string; moderator: boolean };
 export type Media = {
@@ -115,14 +116,22 @@ export function makeApi(options: {
     )).rows[0]);
   }
 
+  async function lockAccount(tx: PoolClient, user: string) {
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user]);
+  }
+
   api.put('/v1/capture-sessions/:session', async req => {
     const user = owner(req), id = sessionId(req);
     return transaction(db, async tx => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user]);
+      await lockAccount(tx, user);
       const existing = (await tx.query<Session>(
         'SELECT id, expires_at, state FROM capture_sessions WHERE owner=$1 AND id=$2', [user, id],
       )).rows[0];
       if (existing) return existing;
+      const recent = await tx.query(
+        "SELECT 1 FROM capture_sessions WHERE owner=$1 AND created_at > now()-interval '1 hour' LIMIT 30", [user],
+      );
+      if (recent.rowCount === 30) throw new HttpError(429, 'Capture session rate exceeded');
       const limit = await tx.query("SELECT 1 FROM capture_sessions WHERE owner=$1 AND state='open' AND expires_at > now() LIMIT 10", [user]);
       if ((limit.rowCount ?? 0) >= 10) throw new HttpError(429, 'Too many active capture sessions');
       return (await tx.query<Session>(
@@ -149,6 +158,7 @@ export function makeApi(options: {
     const id = z.object({ segment: uuid }).parse(req.params).segment;
     const input = segmentRequest.parse(req.body);
     return transaction(db, async tx => {
+      await lockAccount(tx, user);
       const capture = await lockSession(tx, user, session);
       const existing = (await tx.query<Segment>(
         'SELECT * FROM segments WHERE owner=$1 AND session_id=$2 AND id=$3', [user, session, id],
@@ -167,6 +177,15 @@ export function makeApi(options: {
       )).rows[0]!;
       if (!existing && (usage.count >= maxSegments || usage.bytes + input.bytes > maxBytes)) {
         throw new HttpError(429, 'Capture session capacity reached');
+      }
+      if (!existing) {
+        const reserved = (await tx.query<{ bytes: string }>(`
+          SELECT coalesce(sum(bytes),0) AS bytes FROM segments
+          WHERE owner=$1 AND created_at > now()-interval '1 day'
+        `, [user])).rows[0]!;
+        if (Number(reserved.bytes) + input.bytes > 8 * maxBytes) {
+          throw new HttpError(429, 'Daily upload reservation limit reached');
+        }
       }
       const expires = new Date(Math.min(now() + grantLifetime * 1000, capture.expires_at.getTime()));
       const s = existing ?? requireRow((await tx.query<Segment>(
@@ -218,6 +237,7 @@ export function makeApi(options: {
     const user = owner(req), session = sessionId(req);
     const { requestId, manifest } = publishRequest.parse(req.body);
     const video = await transaction(db, async tx => {
+      await lockAccount(tx, user);
       const capture = await lockSession(tx, user, session);
       // JSONB equality ignores object member order and preserves edit array order.
       const existing = (await tx.query<Video & { same: boolean }>(
@@ -239,6 +259,14 @@ export function makeApi(options: {
       if (segments.rows.reduce((sum, row) => sum + row.bytes, 0) > maxBytes) {
         throw new HttpError(422, 'Combined segment byte limit exceeded');
       }
+      const recent = await tx.query(
+        "SELECT 1 FROM videos WHERE owner=$1 AND created_at > now()-interval '1 day' LIMIT 20", [user],
+      );
+      if (recent.rowCount === 20) throw new HttpError(429, 'Daily submission limit reached');
+      // The two-int lock namespace is independent of account locks.
+      await tx.query('SELECT pg_advisory_xact_lock(54641, 1)');
+      const backlog = await tx.query("SELECT 1 FROM videos WHERE state IN ('queued','processing','review') LIMIT 100");
+      if (backlog.rowCount === 100) throw new HttpError(503, 'Publication queue is full; retry later');
       await tx.query("UPDATE capture_sessions SET state='sealed' WHERE owner=$1 AND id=$2", [user, session]);
       return requireRow((await tx.query<Video>(
         'INSERT INTO videos(id,owner,session_id,request_id,manifest) VALUES($1,$2,$3,$4,$5) RETURNING *',
@@ -253,6 +281,38 @@ export function makeApi(options: {
     return requireRow((await db.query('SELECT id, state FROM videos WHERE id=$1 AND owner=$2', [id, owner(req)])).rows[0]);
   });
 
+  api.post('/v1/videos/:video/reports', async (req, reply) => {
+    const id = z.object({ video: uuid }).parse(req.params).video;
+    const { reason } = reportRequest.parse(req.body);
+    const user = owner(req);
+    await transaction(db, async tx => {
+      await lockAccount(tx, user);
+      const existing = (await tx.query<{ reason: string }>(
+        'SELECT reason FROM video_reports WHERE video_id=$1 AND reporter=$2', [id, user],
+      )).rows[0];
+      if (existing) {
+        if (existing.reason !== reason) conflict('Video already reported');
+        return;
+      }
+      requireRow((await tx.query(`SELECT id FROM videos WHERE id=$1 AND ${audience} FOR SHARE`, [id])).rows[0]);
+      const recent = await tx.query(
+        "SELECT 1 FROM video_reports WHERE reporter=$1 AND created_at > now()-interval '1 day' LIMIT 20", [user],
+      );
+      if (recent.rowCount === 20) throw new HttpError(429, 'Daily report limit reached');
+      await tx.query('INSERT INTO video_reports(video_id,reporter,reason) VALUES($1,$2,$3)', [id, user, reason]);
+    });
+    return reply.code(204).send();
+  });
+
+  api.get('/v1/moderation/reports', async req => {
+    moderator(req);
+    return (await db.query(`
+      SELECT r.video_id AS id, count(*)::int AS reports FROM video_reports r
+      JOIN videos v ON v.id=r.video_id WHERE v.state='published'
+      GROUP BY r.video_id ORDER BY min(r.created_at),r.video_id LIMIT 100
+    `)).rows;
+  });
+
   api.get('/v1/moderation/videos', async req => {
     moderator(req);
     return (await db.query("SELECT id FROM videos WHERE state='review' ORDER BY id LIMIT 100")).rows;
@@ -265,8 +325,11 @@ export function makeApi(options: {
     const state = decision === 'approve' ? 'published' : 'rejected';
     return transaction(db, async tx => {
       const video = requireRow((await tx.query<Video>('SELECT * FROM videos WHERE id=$1 FOR UPDATE', [id])).rows[0]);
-      if (video.state === state) return { id, state };
-      if (video.state !== 'review' || !video.playback_key) conflict('Video is not awaiting review');
+      const previous = await tx.query('SELECT 1 FROM moderation_actions WHERE video_id=$1 AND action=$2', [id, decision]);
+      if (previous.rowCount && video.state === state) return { id, state };
+      const expected = decision === 'takedown' ? 'published' : 'review';
+      if (video.state !== expected || !video.playback_key) conflict('Video cannot accept this moderation decision');
+      await tx.query('INSERT INTO moderation_actions(video_id,action,actor) VALUES($1,$2,$3)', [id, decision, owner(req)]);
       await tx.query(`UPDATE videos SET state=$2, reviewed_by=$3, reviewed_at=now(),
         published_at=CASE WHEN $2='published' THEN date_trunc('milliseconds',now()) ELSE published_at END WHERE id=$1`, [id, state, owner(req)]);
       if (state === 'rejected') await queueRenditions(tx, video, 'finished');

@@ -61,6 +61,7 @@ before(async () => {
   await admin.query('CREATE SCHEMA ' + schema);
   await db.query(await readFile(new URL('../schema.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('../migrations/001_lifecycle.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('../migrations/002_abuse_controls.sql', import.meta.url), 'utf8'));
   buckets = await mkdtemp(join(tmpdir(), 'blipp-buckets-'));
   spool = await mkdtemp(join(tmpdir(), 'blipp-flow-'));
   const video = ['-f', 'lavfi', '-i', 'color=blue:size=160x120:rate=30'];
@@ -374,4 +375,59 @@ test('an expired worker lease is reclaimed and only its replacement can attach m
   )).rows[0]!;
   assert.deepEqual(row, { state: 'review', attempts: 2 });
   assert.equal(staleWrites, 0);
+});
+
+test('published video reports are private and a takedown revokes all viewer delivery', async () => {
+  const path = await create();
+  const s = await reserve(path);
+  assert.equal((await upload(s.url, s.token, fixture)).statusCode, 200);
+  const id = (await request('POST', path + '/publish', 'alice', publishBody(s.id))).json().id;
+  const video = '/v1/videos/' + id;
+  const report = video + '/reports';
+  const decision = '/v1/moderation/videos/' + id + '/decision';
+  assert.equal((await request('POST', report, 'bob', { reason: 'abuse' })).statusCode, 404);
+  await workOnce(db, media, spool);
+  assert.equal((await request('PUT', decision, 'moderator', { decision: 'approve' })).statusCode, 200);
+  assert.equal((await request('POST', report, 'bob', { reason: 'abuse' })).statusCode, 204);
+  assert.equal((await request('POST', report, 'bob', { reason: 'abuse' })).statusCode, 204);
+  assert.equal((await request('POST', report, 'bob', { reason: 'privacy' })).statusCode, 409);
+  assert.equal((await request('GET', '/v1/moderation/reports', 'bob')).statusCode, 403);
+  assert.deepEqual((await request('GET', '/v1/moderation/reports', 'moderator')).json(), [{ id, reports: 1 }]);
+  assert.equal((await request('PUT', decision, 'bob', { decision: 'takedown' })).statusCode, 403);
+  assert.equal((await request('PUT', decision, 'moderator', { decision: 'takedown' })).statusCode, 200);
+  assert.equal((await request('PUT', decision, 'moderator', { decision: 'takedown' })).statusCode, 200);
+  assert.equal((await request('GET', video + '/thumbnail', 'bob')).statusCode, 404);
+  assert.equal((await request('GET', video + '/playback', 'bob')).statusCode, 404);
+  assert.ok(!(await request('GET', '/v1/feed', 'bob')).json().items.some((item: { id: string }) => item.id === id));
+  const { rows } = await db.query('SELECT action FROM moderation_actions WHERE video_id=$1 ORDER BY action', [id]);
+  assert.deepEqual(rows.map(row => row.action), ['approve', 'takedown']);
+});
+
+test('deleting a session does not restore its hourly creation budget', async () => {
+  await db.query(`
+    INSERT INTO capture_sessions(id,owner,state)
+    SELECT gen_random_uuid(),'bob','deleted' FROM generate_series(1,29)
+  `);
+  const path = '/v1/capture-sessions/' + randomUUID();
+  assert.equal((await request('PUT', path, 'bob')).statusCode, 200);
+  assert.equal((await request('DELETE', path, 'bob')).statusCode, 204);
+  assert.equal((await request('PUT', path, 'bob')).statusCode, 200);
+  assert.equal((await request('PUT', '/v1/capture-sessions/' + randomUUID(), 'bob')).statusCode, 429);
+});
+
+test('full publication backlog rejects new work without sealing its draft', async () => {
+  const path = await create();
+  const s = await reserve(path);
+  assert.equal((await upload(s.url, s.token, fixture)).statusCode, 200);
+  await db.query(`
+    WITH sessions AS (
+      INSERT INTO capture_sessions (id,owner,state)
+      SELECT gen_random_uuid(),'backlog','sealed' FROM generate_series(1,100)
+      RETURNING id
+    )
+    INSERT INTO videos(id,owner,session_id,request_id,manifest)
+    SELECT gen_random_uuid(),'backlog',id,gen_random_uuid(),'{}'::jsonb FROM sessions
+  `);
+  assert.equal((await request('POST', path + '/publish', 'alice', publishBody(s.id))).statusCode, 503);
+  assert.equal((await request('GET', path, 'alice')).json().state, 'open');
 });

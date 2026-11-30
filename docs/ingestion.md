@@ -16,7 +16,9 @@ All requests require a bearer access token from the configured issuer for the Bl
 | `GET /v1/videos/:video` | Owner only. Returns processing and publication status. |
 | `GET /v1/videos/:video/playback` | Authenticated audience. Only returns the reviewed and published rendition. Supports a single byte range. |
 | `GET /v1/moderation/videos`, `GET /v1/moderation/videos/:video/playback` | Moderator only. Review queue and private preview of a processed candidate. |
-| `PUT /v1/moderation/videos/:video/decision` | Moderator only. `approve` or `reject` a candidate. Records the moderator and decision time. |
+| `POST /v1/videos/:video/reports` | Authenticated viewer of a published video. Body carries a fixed `reason` of `abuse`, `privacy`, `spam`, or `other`. An identical retry is safe. |
+| `GET /v1/moderation/reports` | Moderator only. Lists published videos with report counts. |
+| `PUT /v1/moderation/videos/:video/decision` | Moderator only. `approve` or `reject` a candidate, or `takedown` a published video. Records each action with the moderator and time. |
 
 Publication example:
 
@@ -35,6 +37,8 @@ Publication example:
 An edit visits each selected segment at most once. Array order is playback order. Bounds are relative to the first video timestamp. Crop positions run from 0 to 1 and zoom from 1 to 3 after aspect fill into a 720×1280 frame. Each edit must be at least 100 ms and the total at most 15 seconds. A submission can reference at most 20 segments totaling at most 32 MiB. The same byte budget applies to live reservations and completed uploads per session.
 
 ## Authorization, replay, and retry
+
+Per-account budgets allow ten open sessions, 30 session creations an hour, 256 MiB of upload reservations a day, 20 submissions a day, and 20 reports a day. The service admits up to 100 queued, processing, or review videos across accounts. Deletion does not restore budget. Exact retries do not consume new budget. These are usage budgets. Apply request and response rate controls at the ingress for reads, invalid attempts, and repeated valid requests.
 
 - The bearer identity supplies the account. Client-provided IDs carry no authority. Session and segment queries scope by account and session. Workers resolve storage keys through those same relationships. Submission never accepts an object key or URL.
 - An HMAC binds the upload token to the owner, session, segment, server-generated object key, byte count, SHA-256 and expiry. The token requires a valid bearer for the same account. Admission validates grant and length before buffering, then validates again under the session lock before storing. The first receipt is a conditional write to private intake. If the write succeeded before its database transaction failed, the same bytes can finish receipt while the grant is live, after the object checksum and size are confirmed.
