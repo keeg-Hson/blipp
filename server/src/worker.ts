@@ -8,6 +8,8 @@ import { manifestSchema, maxBytes, type Manifest, type Segment } from './api.js'
 import type { Storage } from './storage.js';
 import { cleanOnce, expireDraft, scheduleOutput, scheduleSources, withTransaction } from './lifecycle.js';
 
+type WorkerStorage = Pick<Storage, 'source' | 'putPlayback' | 'remove'>;
+
 type Job = { id: string; owner: string; session_id: string; manifest: Manifest; attempts: number };
 
 async function readSpool(path: string, limit: number) {
@@ -127,13 +129,13 @@ export async function workOnce(db: Pool, storage: Pick<Storage, 'source' | 'putP
   return true;
 }
 
-async function processJobs(db: Pool, storage: Storage, spool: string) {
+async function processJobs(db: Pool, storage: WorkerStorage, spool: string) {
   for (;;) {
     if (!(await workOnce(db, storage, spool))) await sleep(1000);
   }
 }
 
-async function processCleanup(db: Pool, storage: Storage) {
+async function processCleanup(db: Pool, storage: WorkerStorage) {
   for (;;) {
     await expireDraft(db);
     for (let n = 0; n < 10; n++) {
@@ -143,6 +145,6 @@ async function processCleanup(db: Pool, storage: Storage) {
   }
 }
 
-export async function runWorker(db: Pool, storage: Storage, spool: string) {
+export async function runWorker(db: Pool, storage: WorkerStorage, spool: string) {
   await Promise.all([processJobs(db, storage, spool), processCleanup(db, storage)]);
 }

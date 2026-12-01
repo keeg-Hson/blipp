@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Readable } from 'node:stream';
-import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest, type FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { scheduleOutput, scheduleSources, withTransaction as transaction } from './lifecycle.js';
@@ -66,10 +66,18 @@ function validGrant(secret: Buffer, s: Segment, token: unknown) {
     timingSafeEqual(Buffer.from(token, 'hex'), Buffer.from(grant(secret, s), 'hex'));
 }
 
+declare module 'fastify' {
+  interface FastifyContextConfig { desktopPublic?: boolean }
+}
+
 export function makeApi(options: {
   db: Pool; media: Media; grantSecret: Buffer;
   authenticate: (authorization: string | undefined) => Promise<Principal>;
   now?: () => number;
+  desktop?: {
+    permit: (request: FastifyRequest) => void;
+    publicRoutes: (api: FastifyInstance) => void;
+  };
 }) {
   const { db, media, grantSecret } = options;
   const now = options.now ?? Date.now;
@@ -78,7 +86,11 @@ export function makeApi(options: {
   const bufferedUploads = new Set<FastifyRequest>();
   api.addHook('onResponse', async req => { bufferedUploads.delete(req); });
   api.addHook('onRequestAbort', async req => { bufferedUploads.delete(req); });
-  api.addHook('onRequest', async req => { principals.set(req, await options.authenticate(req.headers.authorization)); });
+  api.addHook('onRequest', async req => {
+    options.desktop?.permit(req);
+    if (options.desktop && req.routeOptions.config.desktopPublic === true) return;
+    principals.set(req, await options.authenticate(req.headers.authorization));
+  });
   api.addHook('onSend', async (_req, reply) => { reply.header('Cache-Control', 'private, no-store'); });
   api.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   api.setErrorHandler((error, req, reply) => {
@@ -432,5 +444,6 @@ ${name} ${value}
   api.get('/v1/moderation/videos/:video/playback', (req, reply) => sendMedia(req, reply, true, false));
   api.get('/v1/videos/:video/playback', (req, reply) => sendMedia(req, reply, false, false));
   api.get('/v1/videos/:video/thumbnail', (req, reply) => sendMedia(req, reply, false, true));
+  options.desktop?.publicRoutes(api);
   return api;
 }

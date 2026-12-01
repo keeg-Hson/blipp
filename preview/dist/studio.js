@@ -13,6 +13,33 @@ let heldKey;
 let playing;
 let captureTimer;
 let permissionPending = false;
+let publishingMode = false;
+let locked = false;
+
+const mp4 = 'video/mp4;codecs=avc1.42001f';
+function recordingFormat(stream) {
+  if (stream.getAudioTracks().length && MediaRecorder.isTypeSupported?.(mp4 + ',mp4a.40.2')) {
+    return { stream, mimeType: mp4 + ',mp4a.40.2' };
+  }
+  if (MediaRecorder.isTypeSupported?.(mp4)) {
+    return { stream: new MediaStream(stream.getVideoTracks()), mimeType: mp4 };
+  }
+  if (publishingMode) throw new Error('For publishing, open this preview in Chrome with H.264 MP4 recording support.');
+  return { stream };
+}
+
+export function enablePublishing() { publishingMode = true; }
+export function setDraftLocked(value) { locked = value; sync(); }
+export function getDraft() {
+  if (busy() || !segments.length) return null;
+  return {
+    segments: segments.map(({ blob, start, end }) => ({
+      blob, startMs: Math.round(start * 1000), endMs: Math.round(end * 1000),
+    })),
+    crop: { zoom: Number($('zoom').value), x: Number($('pan-x').value), y: Number($('pan-y').value) },
+  };
+}
+export function leaveStudio() { cameraOff(); stopPreview(false); }
 
 const used = () => segments.reduce((total, segment) => total + segment.duration, 0);
 const busy = () => state !== 'idle';
@@ -31,18 +58,19 @@ function sync() {
   $('camera-toggle').hidden = !live || review;
   $('camera-toggle').disabled = busy();
   $('recording').hidden = state !== 'recording';
-  hold.disabled = heldPointer === undefined && heldKey === undefined && (review || !live || busy() || limit - used() < minimum);
+  hold.disabled = heldPointer === undefined && heldKey === undefined && (review || !live || busy() || locked || segments.length >= 20 || limit - used() < minimum);
   $('toggle').disabled = review || (state !== 'recording' && state !== 'starting' &&
-    (!live || busy() || limit - used() < minimum));
+    (!live || busy() || locked || segments.length >= 20 || limit - used() < minimum));
   $('toggle').textContent = state === 'recording' || state === 'starting' ? 'Stop recording' : 'Start recording';
   $('duration').textContent = `${used().toFixed(1)} / ${limit.toFixed(1)} s`;
   $('budget').value = used();
   $('play').textContent = review ? 'Stop preview' : 'Play loop';
   $('play').disabled = !segments.length || busy();
-  $('clear').disabled = !segments.length || busy();
-  $('crop').disabled = !segments.length || busy();
+  $('clear').disabled = !segments.length || busy() || locked;
+  $('crop').disabled = !segments.length || busy() || locked;
   $('empty').hidden = Boolean(segments.length);
-  $('segments').inert = busy() || review;
+  $('segments').inert = busy() || review || locked;
+  document.dispatchEvent(new Event('blipp-draft'));
 }
 
 function cameraOff() {
@@ -64,7 +92,7 @@ $('enable').addEventListener('click', async () => {
   try {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 720 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        video: { width: { ideal: 720, max: 1920 }, height: { ideal: 720, max: 1080 }, frameRate: { ideal: 30, max: 30 } },
         audio: true,
       });
     } catch (error) {
@@ -80,10 +108,12 @@ $('enable').addEventListener('click', async () => {
       });
     }
     camera.srcObject = stream;
-    status(stream.getAudioTracks().length ? 'Record a segment, then edit it in the timeline.' :
+    status(recordingFormat(stream).stream.getAudioTracks().length ? 'Record a segment, then edit it in the timeline.' :
       'Microphone is unavailable. Segments will be silent.');
-  } catch {
-    status('Camera unavailable. Check browser permissions and whether another app is using it.');
+  } catch (error) {
+    cameraOff();
+    status(stream === undefined && error instanceof Error && error.message.startsWith('For publishing') ? error.message :
+      'Camera unavailable. Check browser permissions and whether another app is using it.');
   } finally {
     permissionPending = false;
     sync();
@@ -93,9 +123,10 @@ $('camera-toggle').addEventListener('click', () => { cameraOff(); status('Camera
 
 function startRecording() {
   const remaining = limit - used();
-  if (busy() || playing || !available() || remaining < minimum) return;
+  if (busy() || playing || locked || !available() || segments.length >= 20 || remaining < minimum) return;
   try {
-    const recorder = new MediaRecorder(stream, { videoBitsPerSecond: 2_500_000 });
+    const format = recordingFormat(stream);
+    const recorder = new MediaRecorder(format.stream, { mimeType: format.mimeType, videoBitsPerSecond: 2_500_000 });
     const task = { recorder, chunks: [], elapsed: 0, started: 0, stopRequested: false, failed: false };
     capture = task;
     state = 'starting';
@@ -106,7 +137,7 @@ function startRecording() {
       if (capture !== task || state !== 'starting') return;
       task.started = performance.now();
       state = 'recording';
-      captureTimer = setTimeout(stopRecording, remaining * 1000);
+      captureTimer = setTimeout(stopRecording, Math.max(100, (remaining - (publishingMode ? 0.12 : 0)) * 1000));
       if (task.stopRequested) stopRecording();
       else sync();
     });
@@ -121,8 +152,14 @@ function startRecording() {
       const duration = Math.min(remaining, task.elapsed || (task.started ? (performance.now() - task.started) / 1000 : 0));
       if (!task.failed && duration >= minimum && task.chunks.length) {
         const blob = new Blob(task.chunks, { type: recorder.mimeType || task.chunks[0].type });
-        segments.push({ url: URL.createObjectURL(blob), duration, start: 0, end: duration });
-        status(remaining - duration < minimum ? 'Recording limit reached.' : 'Segment added.');
+        // Leave one frame of headroom between the wall clock and the encoded video track.
+        const end = publishingMode ? Math.floor((duration - 0.055) * 1000) / 1000 : duration;
+        if (end >= 0.1) {
+          segments.push({ blob, url: URL.createObjectURL(blob), duration, maxEnd: end, start: 0, end });
+          status(remaining - duration < minimum ? 'Recording limit reached.' : 'Segment added.');
+        } else {
+          status('Segment was too short. Record for at least a moment.');
+        }
       } else if (!task.failed) {
         status('Segment was too short. Record for at least a moment.');
       }
@@ -211,11 +248,11 @@ function renderTimeline() {
     const range = (label, key) => {
       const wrapper = element('label', label);
       const slider = element('input');
-      Object.assign(slider, { type: 'range', min: 0, max: segment.duration, step: 'any', value: segment[key] });
+      Object.assign(slider, { type: 'range', min: 0, max: segment.maxEnd, step: 'any', value: segment[key] });
       slider.setAttribute('aria-label', `Segment ${index + 1} ${label.toLowerCase()}`);
       slider.addEventListener('input', () => {
         const value = Number(slider.value);
-        segment[key] = key === 'start' ? Math.min(value, segment.end - minimum) : Math.max(value, segment.start + minimum);
+        segment[key] = key === 'start' ? Math.max(0, Math.min(value, segment.end - 0.1)) : Math.max(value, segment.start + 0.1);
         slider.value = segment[key];
         updateTime();
       });
@@ -286,7 +323,7 @@ async function showSegment(segment, signal) {
   }
   cropPreview();
   const end = Math.min(segment.end, Number.isFinite(player.duration) ? player.duration : segment.end);
-  const start = Math.min(segment.start, Math.max(0, end - minimum));
+  const start = Math.min(segment.start, Math.max(0, end - 0.1));
   if (Math.abs(player.currentTime - start) > 0.005) {
     player.currentTime = start;
     if (player.seeking) await waitFor('seeked', signal);
@@ -345,10 +382,11 @@ function stopPreview(showStatus = true) {
   sync();
 }
 $('play').addEventListener('click', () => { if (playing) stopPreview(); else void playLoop(); });
-$('clear').addEventListener('click', () => {
+export function clearDraft() {
   stopPreview(false);
   segments.splice(0).forEach(segment => URL.revokeObjectURL(segment.url));
   status('Timeline cleared.');
   renderTimeline();
-});
+}
+$('clear').addEventListener('click', clearDraft);
 sync();

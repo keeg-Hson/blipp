@@ -5,11 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Blipp Studio</title>
   <link rel="stylesheet" href="style.css">
-  <script type="module" src="studio.js"></script>
+  <script type="module" src="publishing.js"></script>
 </head>
 <body>
-  <header><strong><span class="mark" aria-hidden="true">◉</span> blipp</strong><span>Browser preview</span></header>
-  <main>
+  <header><strong><span class="mark" aria-hidden="true">◉</span> blipp</strong><div id="desktop-controls" hidden>
+    <nav aria-label="Blipp views"><button data-view="studio">Studio</button><button data-view="feed">Feed</button><button data-view="moderation">Moderation</button></nav>
+    <label>Account <select id="account"><option value="creator">Creator</option><option value="moderator">Moderator</option><option value="viewer">Viewer</option></select></label>
+  </div></header>
+  <main id="studio-view">
     <div class="heading"><h1>Create a loop</h1><span>Up to 15 seconds · Stays in this tab</span></div>
     <div class="studio">
       <section class="capture" aria-labelledby="capture-title">
@@ -39,8 +42,23 @@
           <label>Vertical <input id="pan-y" type="range" min="0" max="1" step=".01" value=".5"></label>
         </fieldset>
         <div class="actions"><button id="play" disabled>Play loop</button><button id="clear" disabled>Clear timeline</button></div>
+        <div id="publish-panel" hidden>
+          <div class="actions"><button id="publish" disabled>Publish</button><button id="cancel-publish" hidden>Cancel submission</button><button id="delete-post" hidden>Delete post</button><button id="new-draft" hidden>New draft</button></div>
+          <p id="publish-status" role="status"></p>
+        </div>
       </section>
     </div>
+  </main>
+  <main id="feed-view" hidden>
+    <div class="heading"><h1>Feed</h1><button id="refresh-feed">Refresh feed</button></div>
+    <form id="open-post"><label>Post ID <input id="post-id" required placeholder="Paste a post ID"></label><button>Open post</button></form>
+    <p id="feed-status" role="status"></p>
+    <div id="feed-player" class="feed-player"></div>
+    <div id="feed-items" class="cards"></div>
+  </main>
+  <main id="moderation-view" hidden>
+    <div class="heading"><h1>Moderation</h1><button id="refresh-moderation">Refresh queue</button></div>
+    <p id="moderation-status" role="status"></p><div id="moderation-items" class="cards"></div>
   </main>
 </body>
 </html>

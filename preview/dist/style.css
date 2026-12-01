@@ -7,3 +7,14 @@ button{font:inherit;font-weight:650;border:1px solid var(--edge);border-radius:.
 progress{display:block;width:100%;height:.45rem;appearance:none;border:0;background:#34373d;border-radius:2rem;overflow:hidden;margin-bottom:1rem}progress::-webkit-progress-bar{background:#34373d}progress::-webkit-progress-value{background:var(--accent)}progress::-moz-progress-bar{background:var(--accent)}
 ol{list-style:none;margin:0;padding:0;display:grid;gap:.65rem}li{background:#22252a;border:1px solid var(--edge);border-radius:.72rem;padding:.75rem}.segment-head{display:flex;justify-content:space-between;align-items:center;gap:.55rem;flex-wrap:wrap}.segment-actions button{font-size:.84rem;padding:.28rem .48rem}.segment-time{color:var(--muted);font-variant-numeric:tabular-nums;font-size:.88rem}fieldset{border:1px solid var(--edge);border-radius:.72rem;padding:.6rem .75rem;margin:1rem 0 0;min-width:0}legend{padding:0 .35rem;font-weight:650}label{display:grid;grid-template-columns:6.2rem 1fr;align-items:center;gap:.5rem;font-size:.9rem;color:var(--muted);min-height:2rem}input[type=range]{width:100%;accent-color:var(--accent);min-width:0}
 @media(max-width:680px){.studio{grid-template-columns:1fr}.heading{margin-bottom:1rem} main{padding-top:1.3rem}}
+#desktop-controls,nav,#open-post{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+#desktop-controls label{display:flex;gap:.4rem}
+nav button[aria-current=page],#publish{background:var(--accent);color:#141710;border-color:transparent}
+select,#post-id{width:100%;font:inherit;color:inherit;background:#25282d;border:1px solid var(--edge);border-radius:.45rem;padding:.4rem}
+#publish-status,#feed-status,#moderation-status{color:var(--muted);margin:.8rem 0;overflow-wrap:anywhere}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:.85rem}
+.cards article,.feed-player:not(:empty){display:grid;gap:.7rem;background:var(--panel);border:1px solid var(--edge);border-radius:.8rem;padding:.85rem}
+.cards video,.feed-player video{display:block;height:min(55vh,25rem);max-width:100%;background:#101113;border-radius:.5rem}
+.feed-player:not(:empty){margin:1rem 0;justify-items:start}
+#open-post label{grid-template-columns:auto minmax(13rem,23rem)}
+@media(max-width:680px){header:has(#desktop-controls:not([hidden])){height:auto;min-height:4.15rem;flex-wrap:wrap;padding-top:.5rem;padding-bottom:.5rem}}
