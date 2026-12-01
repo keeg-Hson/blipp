@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blipp Studio</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="studio.js"></script>
+</head>
+<body>
+  <header><strong><span class="mark" aria-hidden="true">◉</span> blipp</strong><span>Browser preview</span></header>
+  <main>
+    <div class="heading"><h1>Create a loop</h1><span>Up to 15 seconds · Stays in this tab</span></div>
+    <div class="studio">
+      <section class="capture" aria-labelledby="capture-title">
+        <div class="section-head"><h2 id="capture-title">Camera</h2><span id="camera-state">Camera off</span></div>
+        <div class="frame" id="frame">
+          <video id="camera" autoplay playsinline muted hidden></video>
+          <video id="player" playsinline hidden></video>
+          <div id="placeholder"><div class="lens" aria-hidden="true"></div><p id="placeholder-text">Turn on your camera to start</p><button type="button" id="enable">Enable camera</button></div>
+          <span class="live" id="recording" hidden>● Recording</span>
+        </div>
+        <div class="capture-controls">
+          <button id="hold" class="record" disabled>Hold to record</button>
+          <button id="toggle" disabled>Start recording</button>
+          <button id="camera-toggle" hidden>Turn camera off</button>
+        </div>
+        <p id="status" role="status">Your browser will ask for camera and microphone access.</p>
+      </section>
+      <section class="edit" aria-labelledby="edit-title">
+        <div class="section-head"><h2 id="edit-title">Timeline</h2><output id="duration">0.0 / 15.0 s</output></div>
+        <progress id="budget" value="0" max="15" aria-label="Recording budget"></progress>
+        <p id="empty">Record a segment to start editing.</p>
+        <ol id="segments"></ol>
+        <fieldset id="crop" disabled>
+          <legend>Crop</legend>
+          <label>Zoom <input id="zoom" type="range" min="1" max="3" step=".01" value="1"></label>
+          <label>Horizontal <input id="pan-x" type="range" min="0" max="1" step=".01" value=".5"></label>
+          <label>Vertical <input id="pan-y" type="range" min="0" max="1" step=".01" value=".5"></label>
+        </fieldset>
+        <div class="actions"><button id="play" disabled>Play loop</button><button id="clear" disabled>Clear timeline</button></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
