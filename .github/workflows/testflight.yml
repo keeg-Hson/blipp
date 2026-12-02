@@ -1,0 +1,173 @@
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify without signing, or upload to internal TestFlight
+        type: choice
+        options:
+          - verify
+          - upload
+        default: verify
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight-${{ inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require main for uploads
+        if: inputs.mode == 'upload' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Select the main branch for a TestFlight upload."
+          exit 1
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Generate the Xcode project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          if [[ "${sdk%%.*}" -lt 26 ]]; then
+            echo "::error::Select an Xcode installation with iOS SDK 26 or later."
+            exit 1
+          fi
+          brew install xcodegen
+          xcodegen generate
+          test -f Blipp.xcodeproj/xcshareddata/xcschemes/Blipp.xcscheme
+          xcodebuild -list -project Blipp.xcodeproj
+
+      - name: Build without signing
+        if: inputs.mode == 'verify'
+        run: |
+          xcodebuild -project Blipp.xcodeproj -scheme Blipp -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/BlippDerivedData" \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Install distribution signing assets
+        if: inputs.mode == 'upload'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+        run: |
+          for name in APPLE_TEAM_ID IOS_DISTRIBUTION_P12_BASE64 IOS_DISTRIBUTION_P12_PASSWORD IOS_APP_STORE_PROFILE_BASE64; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing GitHub secret $name"
+              exit 1
+            fi
+          done
+          umask 077
+          signing="$RUNNER_TEMP/blipp-signing"
+          mkdir -p "$signing"
+          printf '%s' "$IOS_DISTRIBUTION_P12_BASE64" | /usr/bin/base64 -D > "$signing/distribution.p12"
+          printf '%s' "$IOS_APP_STORE_PROFILE_BASE64" | /usr/bin/base64 -D > "$signing/app.mobileprovision"
+          security cms -D -i "$signing/app.mobileprovision" -o "$signing/profile.plist"
+          profile_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$signing/profile.plist")"
+          profile_name="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$signing/profile.plist")"
+          profile_team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$signing/profile.plist")"
+          profile_app="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$signing/profile.plist")"
+          if [[ "$profile_team" != "$APPLE_TEAM_ID" || "${profile_app#*.}" != "com.blipp.recorder" ]]; then
+            echo "::error::The profile must belong to the selected team and com.blipp.recorder."
+            exit 1
+          fi
+          if [[ ! "$profile_uuid" =~ ^[[:xdigit:]-]{36}$ || "$profile_name" == *$'\n'* || "$profile_name" == *$'\r'* ]]; then
+            echo "::error::The provisioning profile UUID or name is invalid."
+            exit 1
+          fi
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles"
+          cp "$signing/app.mobileprovision" "$profiles/$profile_uuid.mobileprovision"
+          printf 'BLIPP_PROFILE_UUID=%s\nBLIPP_PROFILE_NAME=%s\n' "$profile_uuid" "$profile_name" >> "$GITHUB_ENV"
+
+          keychain="$signing/distribution.keychain-db"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$signing/distribution.p12" -k "$keychain" -P "$IOS_DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          if ! security find-identity -v -p codesigning "$keychain" | grep 'Apple Distribution' >/dev/null; then
+            echo "::error::No valid Apple Distribution identity was found in the signing certificate."
+            exit 1
+          fi
+
+      - name: Archive the signed app
+        if: inputs.mode == 'upload'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcodebuild -project Blipp.xcodeproj -scheme Blipp -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Blipp.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY='Apple Distribution' PROVISIONING_PROFILE_SPECIFIER="$BLIPP_PROFILE_NAME" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" archive
+
+      - name: Export and upload to internal TestFlight
+        if: inputs.mode == 'upload'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_PRIVATE_KEY_BASE64: ${{ secrets.ASC_API_PRIVATE_KEY_BASE64 }}
+        run: |
+          for name in ASC_API_KEY_ID ASC_API_ISSUER_ID ASC_API_PRIVATE_KEY_BASE64; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing GitHub secret $name"
+              exit 1
+            fi
+          done
+          umask 077
+          signing="$RUNNER_TEMP/blipp-signing"
+          key="$signing/AuthKey.p8"
+          printf '%s' "$ASC_API_PRIVATE_KEY_BASE64" | /usr/bin/base64 -D > "$key"
+          python3 - "$signing/ExportOptions.plist" <<'PY'
+          import os
+          import plistlib
+          import sys
+
+          options = {
+              'method': 'app-store-connect',
+              'destination': 'upload',
+              'teamID': os.environ['APPLE_TEAM_ID'],
+              'signingStyle': 'manual',
+              'signingCertificate': 'Apple Distribution',
+              'provisioningProfiles': {'com.blipp.recorder': os.environ['BLIPP_PROFILE_UUID']},
+              'manageAppVersionAndBuildNumber': False,
+              'testFlightInternalTestingOnly': True,
+              'uploadSymbols': True,
+          }
+          with open(sys.argv[1], 'wb') as output:
+              plistlib.dump(options, output)
+          PY
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Blipp.xcarchive" \
+            -exportPath "$RUNNER_TEMP/BlippExport" -exportOptionsPlist "$signing/ExportOptions.plist" \
+            -allowProvisioningUpdates -authenticationKeyPath "$key" \
+            -authenticationKeyID "$ASC_API_KEY_ID" -authenticationKeyIssuerID "$ASC_API_ISSUER_ID"
+
+      - name: Remove signing material
+        if: always() && inputs.mode == 'upload'
+        run: |
+          signing="$RUNNER_TEMP/blipp-signing"
+          if [[ -f "$signing/distribution.keychain-db" ]]; then
+            security delete-keychain "$signing/distribution.keychain-db" || true
+          fi
+          if [[ -n "${BLIPP_PROFILE_UUID:-}" ]]; then
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$BLIPP_PROFILE_UUID.mobileprovision"
+          fi
+          rm -rf "$signing"
